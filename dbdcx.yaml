@@ -1,0 +1,71 @@
+name: lua
+title: Lua
+description: >
+  Runs Lua scripts in queries, like the extension lua of DuckDB: lua(script, context) runs the script of a row with a
+  value of the row as the global context and returns what the script returns as text; lua_json does the same with JSON.
+  The scripts run in a sandbox of Lua 5.5, without files, processes or modules.
+version: 0.0.1
+logo:
+  light_theme: logo.svg
+  dark_theme: logo-dark.svg
+
+functions:
+  - name: lua
+    kind: scalar
+    description: >
+      Runs a Lua script and returns what it returns as text: lua(script), lua(script, context) or lua(script, context,
+      name). The context is the global context of the script, or the global of that name. A string, a number, true,
+      false and nil are text as tostring writes them, other values their type, e.g. Unknown type: table. An error of the
+      script fails the query with its message.
+    parameters:
+      - name: script
+        type: varchar
+      - name: context
+        type: varchar
+        optional: true
+      - name: name
+        type: varchar
+        optional: true
+    returns: varchar
+
+  - name: lua_json
+    kind: scalar
+    description: >
+      Runs a Lua script on JSON: lua_json(script, context) or lua_json(script, context, name). The script gets the JSON
+      of the context decoded, objects as tables, and its result is encoded as JSON.
+    parameters:
+      - name: script
+        type: varchar
+      - name: context
+        type: json
+        optional: true
+      - name: name
+        type: varchar
+        optional: true
+    returns: json
+
+examples:
+  - title: Run a script
+    description: Concatenates two strings in Lua.
+    function: lua
+    statements:
+      - SELECT lua('return "Hello " .. context', 'World')
+
+  - title: Run a script for each row
+    description: Greets the name of each row, which the script has as the global n.
+    function: lua
+    statements:
+      - |
+        SELECT lua('return "Hello " .. n:upper()', name, 'n')
+        FROM (VALUES ('Ada'), ('Grace')) AS t(name)
+
+  - title: Transform JSON
+    description: Sums the numbers of a JSON array and returns an object.
+    function: lua_json
+    statements:
+      - |
+        SELECT lua_json('
+          local sum = 0
+          for _, n in ipairs(context) do sum = sum + n end
+          return {count = #context, sum = sum}
+        ', '[1, 2, 3.5]')

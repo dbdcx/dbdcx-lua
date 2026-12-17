@@ -1,0 +1,110 @@
+load("@dbdcx//bazel:defs.bzl", "clang_format_test", "clippy_test", "dbdcx_browser_test", "dbdcx_cc", "rustfmt_test")
+load("@rules_cc//cc:cc_library.bzl", "cc_library")
+load("@rules_cc//cc:cc_test.bzl", "cc_test")
+load("@rules_rust//rust:defs.bzl", "rust_test")
+
+exports_files([
+    ".clang-format",
+    "rustfmt.toml",
+])
+
+config_setting(
+    name = "wasi",
+    constraint_values = ["@platforms//os:wasi"],
+)
+
+COPTS = [
+    "-std=c++23",
+    "-Wall",
+    "-Wextra",
+    "-Werror",
+]
+
+# Natively, in the unit tests, with the sanitizers
+SANITIZED = select({
+    ":wasi": [],
+    "//conditions:default": ["-fsanitize=address,undefined"],
+})
+
+# dkjson as a raw string literal, after an empty line as in DuckDB: messages of lua_json have its lines
+genrule(
+    name = "dkjson",
+    srcs = ["@dkjson//file"],
+    outs = ["src/dkjson.inc"],
+    cmd = "(echo 'R\"dkjson(' && cat $< && echo ')dkjson\"') > $@",
+)
+
+# The Lua sandbox, without the SDK: in the extension, and natively in the unit tests
+cc_library(
+    name = "script",
+    srcs = [
+        "src/script.cc",
+        ":dkjson",
+    ],
+    hdrs = ["src/script.h"],
+    copts = COPTS + SANITIZED,
+    # The parser and the interpreter of Lua recurse in C, up to 200 calls deep, more than the 64 KiB of stack that
+    # wasm-ld gives by default
+    linkopts = SANITIZED + select({
+        ":wasi": ["-Wl,-z,stack-size=1048576"],
+        "//conditions:default": [],
+    }),
+    deps = ["@lua"],
+)
+
+# The extension: lua.wasm
+dbdcx_cc(
+    name = "lua",
+    srcs = ["src/lua.cc"],
+    copts = COPTS,
+    # 64 MiB of memory, the default limit of hosts, of which the Lua states have 48 MiB (src/script.h)
+    deps = [":script"],
+)
+
+# The tests of upstream and those of the sandbox, on dbdcx-driver
+rust_test(
+    name = "lua_test",
+    srcs = ["tests/lua.rs"],
+    data = [":lua"],
+    env = {"LUA_WASM": "$(rootpath :lua)"},
+    deps = [
+        "@dbdcx//packages/dbdcx-driver:dbdcx_driver",
+        "@dbdcx//packages/dbdcx-rust:dbdcx",
+    ],
+)
+
+# The browser test host calls only table functions. This extension has table functions of the same names, which run
+# the scalar functions on their arguments (tests/browser/dbdcx.yaml).
+dbdcx_cc(
+    name = "lua_browser",
+    srcs = ["src/lua.cc"],
+    copts = COPTS + ["-DLUA_BROWSER_TESTS"],
+    logos = [],
+    manifest = "tests/browser/dbdcx.yaml",
+    deps = [":script"],
+)
+
+# The extension in browsers: browser_test_chromium, browser_test_firefox and browser_test_webkit
+dbdcx_browser_test(
+    name = "browser_test",
+    srcs = ["tests/browser.mjs"],
+    extension = ":lua_browser",
+)
+
+cc_test(
+    name = "unit_test",
+    srcs = ["tests/script_test.cc"],
+    copts = COPTS + SANITIZED,
+    linkopts = SANITIZED,
+    deps = [":script"],
+)
+
+clang_format_test(srcs = glob([
+    "src/*.cc",
+    "src/*.h",
+    "tests/*.cc",
+]))
+
+rustfmt_test(srcs = glob(["tests/**/*.rs"]))
+
+clippy_test(deps = [":lua_test"])
