@@ -38,10 +38,14 @@ genrule(
 cc_library(
     name = "script",
     srcs = [
+        "src/columns.cc",
         "src/script.cc",
         ":dkjson",
     ],
-    hdrs = ["src/script.h"],
+    hdrs = [
+        "src/columns.h",
+        "src/script.h",
+    ],
     copts = COPTS + SANITIZED,
     # The parser and the interpreter of Lua recurse in C, up to 200 calls deep, more than the 64 KiB of stack that
     # wasm-ld gives by default

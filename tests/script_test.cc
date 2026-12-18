@@ -5,6 +5,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <string>
+#include <utility>
+#include <vector>
 
 using lua::Mode;
 using lua::Sandbox;
@@ -191,6 +193,158 @@ void memory_is_limited() {
     CHECK_EQ(run(lua, "return 'after'"), "after");
 }
 
+/// A value of a row as text
+std::string cell_text(const lua::Cell& cell) {
+    if (const auto* boolean = std::get_if<bool>(&cell)) return *boolean ? "true" : "false";
+    if (const auto* integer = std::get_if<int64_t>(&cell)) return std::to_string(*integer);
+    if (const auto* number = std::get_if<double>(&cell)) return std::to_string(*number);
+    if (const auto* text = std::get_if<std::string_view>(&cell)) return "'" + std::string(*text) + "'";
+    return "NULL";
+}
+
+/// A sandbox for rows, and what its scripts emitted
+struct Table {
+    Sandbox lua;
+    std::string rows;
+    size_t count = 0;
+    size_t batches = 0;
+
+    explicit Table(std::string_view columns) : lua(open(columns)) {
+        lua.on_row = [this](std::span<const lua::Cell> row) {
+            count++;
+            if (count > 10) return;
+            for (size_t i = 0; i < row.size(); i++) rows += (i ? "," : "") + cell_text(row[i]);
+            rows += ";";
+        };
+    }
+    static Sandbox open(std::string_view columns) {
+        auto parsed = lua::parse_columns(columns);
+        CHECK(parsed);
+        auto sandbox = Sandbox::create(Mode::Rows, *parsed);
+        CHECK(sandbox);
+        return std::move(*sandbox);
+    }
+    /// The rows of a script, which is `step`, or the message of its error
+    std::string finish(Step step) {
+        while (step.kind == Step::Batch || step.kind == Step::Yielded) {
+            if (step.kind == Step::Batch) batches++;
+            step = lua.resume();
+        }
+        if (step.kind == Step::Failed) return step.text;
+        return std::exchange(rows, {});
+    }
+    std::string run(std::string_view script, const Value& context = {}) {
+        return finish(lua.start(script, context, "context"));
+    }
+};
+
+void columns_are_parsed() {
+    auto columns = lua::parse_columns(
+        " n BIGINT,\n\"my \"\"label\"\"\" varchar , Gr\xC3\xB6\xC3\x9F"
+        "e double");
+    CHECK(columns && columns->size() == 3);
+    CHECK_EQ((*columns)[0].name, "n");
+    CHECK((*columns)[0].type == lua::Type::BigInt);
+    CHECK_EQ((*columns)[1].name, "my \"label\"");
+    CHECK((*columns)[1].type == lua::Type::Varchar);
+    CHECK_EQ((*columns)[2].name,
+             "Gr\xC3\xB6\xC3\x9F"
+             "e");
+    auto message = [](std::string_view text) {
+        auto parsed = lua::parse_columns(text);
+        CHECK(!parsed);
+        return parsed.error();
+    };
+    CHECK_EQ(message(""), "expected the name of a column at the end");
+    CHECK_EQ(message("n bigint,"), "expected the name of a column at the end");
+    CHECK_EQ(message("(n bigint)"), "expected the name of a column before (n bigint)");
+    CHECK_EQ(message("n"), "the column n has no type");
+    CHECK_EQ(message("\"n"), "the name \"n has no closing quote");
+    CHECK_EQ(message("n bigint m bigint"), "expected a comma after the type of the column n, not m bigint");
+    CHECK_EQ(message("n bigint, n double"), "the column n is there twice");
+    CHECK(message("d date").starts_with("the type date of the column d is none of bool, "));
+}
+
+void rows_are_emitted() {
+    Table table("b bool, i integer, d double, s varchar, j json");
+    CHECK_EQ(table.run("emit { b = true, i = 1, d = 1, s = 'x', j = {1, {a = 2}} }"),
+             "true,1,1.000000,'x','[1,{\"a\":2}]';");
+    CHECK_EQ(table.run("emit {} emit { b = false, i = 2.0, s = 3 }"),
+             "NULL,NULL,NULL,NULL,NULL;false,2,NULL,'3',NULL;");
+    CHECK_EQ(table.run("emit { s = context } return"), "NULL,NULL,NULL,NULL,NULL;");
+    CHECK_EQ(table.run("emit { s = context }", "c"), "NULL,NULL,NULL,'c',NULL;");
+    // Errors name the column, and those that the script catches leave no part of a row
+    CHECK_EQ(table.run("emit { i = 2.5 }"), "[string \"line\"]:1: emit: the column i is an integer, not 2.5");
+    CHECK_EQ(table.run("emit { i = 'a' }"), "[string \"line\"]:1: emit: the column i is an integer, not a string");
+    CHECK_EQ(table.run("emit { b = 1 }"), "[string \"line\"]:1: emit: the column b is a boolean, not 1");
+    CHECK_EQ(table.run("emit { i = 1 << 31 }"),
+             "[string \"line\"]:1: emit: the value 2147483648 of the column i is out of range");
+    CHECK_EQ(table.run("emit { s = '\\255' }"), "[string \"line\"]:1: emit: the value of the column s is not UTF-8");
+    CHECK_EQ(table.run("emit { x = 1 }"), "[string \"line\"]:1: emit: there is no column x");
+    CHECK_EQ(table.run("emit { 1 }"), "[string \"line\"]:1: emit: there is no column 1");
+    CHECK(table.run("emit(1)").find("table expected, got number") != std::string::npos);
+    CHECK_EQ(table.run("emit({}, {})"), "[string \"line\"]:1: emit: takes one row, a table");
+    CHECK_EQ(table.run("emit { j = print }"), "type 'function' is not supported by JSON.");
+    CHECK_EQ(table.run("return { i = 1 }"), "a script adds its rows with emit, not with return");
+    CHECK_EQ(table.run("pcall(emit, { b = true, i = 'a' }) emit { i = 4 }"), "NULL,4,NULL,NULL,NULL;");
+    // A row whose JSON emits a row
+    CHECK_EQ(table.run(R"(
+        local value = setmetatable({}, {__tojson = function() emit { i = 1, s = "in" .. "ner" } return "0" end})
+        emit { i = 2, s = "outer", j = value }
+    )"),
+             "NULL,1,NULL,'inner',NULL;NULL,2,NULL,'outer','0';");
+}
+
+void rows_come_in_batches() {
+    Table table("n bigint, s varchar");
+    auto many = std::to_string(3 * lua::BATCH_ROWS + 1);
+    table.run("for i = 1, " + many + " do emit { n = i } end");
+    CHECK_EQ(std::to_string(table.count), many);
+    CHECK(table.batches == 3);
+    // Large values make batches of few rows
+    table.batches = 0;
+    table.run("for i = 1, 8 do emit { s = ('x'):rep(600000) } end");
+    CHECK(table.batches == 4);
+    // Where the script cannot yield, the rows wait for the next call of emit that can
+    table.batches = table.count = 0;
+    table.rows.clear();
+    table.run("(('x'):rep(5000)):gsub('x', function(x) emit { s = x } end) emit {}");
+    CHECK(table.count == 5001 && table.batches == 1);
+    table.run(
+        "for i in coroutine.wrap(function() for i = 1, 5000 do emit { n = i } coroutine.yield(i) end end) do end");
+    CHECK(table.count == 10001);
+    CHECK(table.run("coroutine.wrap(function() while true do emit { s = ('x'):rep(10000) } end end)()")
+              .ends_with("emit: too many rows in a coroutine or a function that Lua calls from C"));
+    // The host gets its thread back also from scripts that emit
+    Table busy("n bigint");
+    busy.lua.should_yield = [] { return true; };
+    busy.run("for i = 1, 5000 do emit { n = i } end");
+    CHECK(busy.count == 5000 && busy.batches == 2);
+}
+
+void scripts_have_rows() {
+    Table table("s varchar");
+    lua::Named row[] = {
+        {"id", int64_t{7}},
+        {"ok", true},
+        {"x", 0.5},
+        {"name", std::string_view("Ada")},
+        {"tags", lua::JsonText{"[1, 2]"}},
+        {"none", {}},
+    };
+    auto script =
+        "emit { s = r.id + r.tags[2] .. ' ' .. tostring(r.ok) .. ' ' .. r.x .. ' ' .. r.name .. ' ' .. "
+        "tostring(r.none) .. ' ' .. tostring(context) }";
+    CHECK_EQ(table.finish(table.lua.start_with_row(script, row, "r")), "'9 true 0.5 Ada nil nil';");
+    lua::Named invalid[] = {{"tags", lua::JsonText{"[1"}}};
+    CHECK(table.finish(table.lua.start_with_row("", invalid, "r")).find("unterminated") != std::string::npos);
+    lua::Named globals[] = {{"part", int64_t{2}}, {"parts", int64_t{3}}};
+    CHECK_EQ(table.finish(table.lua.start("emit { s = part .. '/' .. parts }", globals)), "'2/3';");
+    // Only the sandbox for rows has emit
+    auto scalar = sandbox();
+    CHECK_EQ(run(scalar, "return type(emit)"), "nil");
+}
+
 void utf8_is_checked() {
     CHECK(lua::is_utf8("abc"));
     CHECK(lua::is_utf8("\xC3\xA4\xE2\x82\xAC\xF0\x9F\x98\x80"));
@@ -212,6 +366,10 @@ int main() {
     json_is_decoded_and_encoded();
     long_scripts_yield_when_asked();
     memory_is_limited();
+    columns_are_parsed();
+    rows_are_emitted();
+    rows_come_in_batches();
+    scripts_have_rows();
     utf8_is_checked();
     std::puts("passed");
 }

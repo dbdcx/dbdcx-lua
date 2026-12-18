@@ -3,6 +3,7 @@ title: Lua
 description: >
   Runs Lua scripts in queries, like the extension lua of DuckDB: lua(script, context) runs the script of a row with a
   value of the row as the global context and returns what the script returns as text; lua_json does the same with JSON.
+  The table functions lua_table and lua_each return the rows that a script emits, from nothing or for each row of a table.
   The scripts run in a sandbox of Lua 5.5, without files, processes or modules.
 version: 0.0.1
 logo:
@@ -44,6 +45,45 @@ functions:
         optional: true
     returns: json
 
+  - name: lua_table
+    kind: table
+    description: >
+      The rows that a Lua script emits: lua_table(script, columns), e.g. with the script emit { n = 1 } and the columns
+      n bigint. The columns are names with types: bool, smallint, integer, bigint, float, double, varchar or json. The
+      script has the context as the global context, or the global of that name. With parts, it runs that many times in
+      parallel, with the globals part, from 1, and parts.
+    parameters:
+      - name: script
+        type: varchar
+      - name: columns
+        type: varchar
+      - name: context
+        type: varchar
+        optional: true
+      - name: name
+        type: varchar
+        optional: true
+      - name: parts
+        type: bigint
+        optional: true
+
+  - name: lua_each
+    kind: table
+    description: >
+      Runs a Lua script for each row of a table and returns the rows that it emits, any number for each. The script has
+      the row as the global context, or the global of that name, with its columns as fields, e.g. context.id. The
+      columns of the result are declared as in lua_table.
+    parameters:
+      - name: script
+        type: varchar
+      - name: columns
+        type: varchar
+      - name: input
+        kind: table_input
+      - name: name
+        type: varchar
+        optional: true
+
 examples:
   - title: Run a script
     description: Concatenates two strings in Lua.
@@ -69,3 +109,35 @@ examples:
           for _, n in ipairs(context) do sum = sum + n end
           return {count = #context, sum = sum}
         ', '[1, 2, 3.5]')
+
+  - title: Generate rows
+    description: Emits a row for each number, with the columns that the second argument declares.
+    function: lua_table
+    statements:
+      - |
+        SELECT * FROM lua_table('
+          for i = 1, 5 do
+            emit { n = i, square = i * i, label = "row " .. i }
+          end
+        ', 'n bigint, square bigint, label varchar')
+
+  - title: Generate rows in parallel
+    description: Runs the script 8 times, each of which emits every eighth number.
+    function: lua_table
+    statements:
+      - |
+        SELECT count(*), sum(n) FROM lua_table('
+          for i = part, 1000000, parts do emit { n = i } end
+        ', 'n bigint', NULL, NULL, 8)
+
+  - title: Split texts into rows
+    description: Emits a row for each word of the text of each row of a table.
+    function: lua_each
+    statements:
+      - |
+        SELECT * FROM lua_each('
+          for word in context.text:gmatch("%a+") do
+            emit { id = context.id, word = word }
+          end
+        ', 'id bigint, word varchar',
+        TABLE(SELECT * FROM (VALUES (1, 'a rose is'), (2, 'a rose')) AS t(id, text)))

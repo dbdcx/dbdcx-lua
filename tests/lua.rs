@@ -5,7 +5,11 @@
 use std::sync::{Arc, LazyLock};
 
 use dbdcx::arrow_array::cast::AsArray;
-use dbdcx::arrow_array::{Array, ArrayRef, Date32Array, Int32Array, RecordBatch, RecordBatchOptions, StringArray};
+use dbdcx::arrow_array::types::Int64Type;
+use dbdcx::arrow_array::{
+    Array, ArrayRef, BooleanArray, Date32Array, Float64Array, Int32Array, Int64Array, RecordBatch, RecordBatchOptions,
+    StringArray,
+};
 use dbdcx::arrow_ipc::writer::StreamWriter;
 use dbdcx::arrow_schema::{DataType, Field, Schema};
 use dbdcx_driver::{Argument, Call, Extension, Kind};
@@ -432,4 +436,182 @@ fn evaluators_in_parallel() {
         .collect();
     results.sort_unstable();
     assert_eq!(results, (0..8000).map(|i| i * 2).collect::<Vec<_>>());
+}
+
+// The table functions
+
+/// Runs a table function with at most 4 workers.
+fn table(function: &str, arguments: Vec<Argument>) -> Result<Vec<RecordBatch>, String> {
+    let mut call = Call::new(Kind::Table, function);
+    call.arguments = arguments;
+    call.parallelism = 4;
+    let output = EXTENSION.run(&call, &()).map_err(|error| error.0)?;
+    output.batches().map_err(|error| error.0)
+}
+
+fn constants(values: &[&str]) -> Vec<Argument> {
+    values.iter().map(|value| Argument::Text((*value).into())).collect()
+}
+
+/// The values of a BigInt column, sorted: rows of different workers have no order.
+fn integers(batches: &[RecordBatch], column: usize) -> Vec<i64> {
+    let mut values: Vec<i64> = (batches.iter())
+        .flat_map(|batch| batch.column(column).as_primitive::<Int64Type>().values().to_vec())
+        .collect();
+    values.sort_unstable();
+    values
+}
+
+#[track_caller]
+fn assert_table_error(result: Result<Vec<RecordBatch>, String>, message: &str) {
+    let error = result.expect_err("the call must fail");
+    assert!(error.contains(message), "{error}, not {message}");
+}
+
+/// The batches as an input.
+fn input(batches: &[RecordBatch]) -> Argument {
+    let mut bytes = vec![];
+    let mut writer = StreamWriter::try_new(&mut bytes, &batches[0].schema()).unwrap();
+    for batch in batches {
+        writer.write(batch).unwrap();
+    }
+    writer.finish().unwrap();
+    drop(writer);
+    Argument::Input(bytes)
+}
+
+#[test]
+fn table_of_a_script() {
+    let script = r#"for i = 1, tonumber(context) do emit { n = i, half = i / 2, label = "row " .. i, odd = i % 2 == 1, j = {i} } end"#;
+    let columns = "n bigint, half double, label varchar, odd bool, j json, small smallint";
+    let batches = table("lua_table", constants(&[script, columns, "3"])).unwrap();
+    assert_eq!(batches.len(), 1);
+    let batch = &batches[0];
+    let types: Vec<_> = (batch.schema().fields().iter())
+        .map(|field| (field.name().clone(), field.data_type().clone()))
+        .collect();
+    let expected = [
+        ("n", DataType::Int64),
+        ("half", DataType::Float64),
+        ("label", DataType::Utf8),
+        ("odd", DataType::Boolean),
+        ("j", DataType::Utf8),
+        ("small", DataType::Int16),
+    ];
+    assert_eq!(types, expected.map(|(name, data_type)| (name.to_owned(), data_type)));
+    assert_eq!(batch.schema().field(4).metadata()["dbdcx:type"], "JSON");
+    let columns: [ArrayRef; 5] = [
+        Arc::new(Int64Array::from(vec![1, 2, 3])),
+        Arc::new(Float64Array::from(vec![0.5, 1.0, 1.5])),
+        Arc::new(StringArray::from(vec!["row 1", "row 2", "row 3"])),
+        Arc::new(BooleanArray::from(vec![true, false, true])),
+        Arc::new(StringArray::from(vec!["[1]", "[2]", "[3]"])),
+    ];
+    for (index, expected) in columns.iter().enumerate() {
+        assert_eq!(batch.column(index), expected);
+    }
+    assert_eq!(batch.column(5).null_count(), 3);
+    // Another name of the context, and no rows
+    let batches = table("lua_table", constants(&["emit { s = ctx }", "s varchar", "x", "ctx"])).unwrap();
+    assert_eq!(batches[0].column(0).as_string::<i32>().value(0), "x");
+    assert!(table("lua_table", constants(&["", "s varchar"])).unwrap().is_empty());
+}
+
+#[test]
+fn table_in_batches() {
+    let batches = table(
+        "lua_table",
+        constants(&["for i = 1, 10000 do emit { n = i } end", "n bigint"]),
+    )
+    .unwrap();
+    let rows: Vec<_> = batches.iter().map(RecordBatch::num_rows).collect();
+    assert_eq!(rows, [2048, 2048, 2048, 2048, 1808]);
+    assert_eq!(integers(&batches, 0), (1..=10000).collect::<Vec<_>>());
+}
+
+#[test]
+fn table_in_parts() {
+    let script = "for i = part, 10000, parts do emit { n = i, part = part } end";
+    let parts = |parts| {
+        let mut arguments = constants(&[script, "n bigint, part bigint"]);
+        arguments.extend([Argument::Null, Argument::Null, Argument::Integer(parts)]);
+        table("lua_table", arguments)
+    };
+    for count in [1, 3, 16] {
+        let batches = parts(count).unwrap();
+        assert_eq!(integers(&batches, 0), (1..=10000).collect::<Vec<_>>());
+        let mut seen = integers(&batches, 1);
+        seen.dedup();
+        assert_eq!(seen, (1..=count).collect::<Vec<_>>());
+    }
+    assert_table_error(parts(0), "parts must be at least 1, not 0");
+}
+
+#[test]
+fn table_errors() {
+    let run = |script, columns| table("lua_table", constants(&[script, columns]));
+    assert_table_error(
+        run("emit { n = 2.5 }", "n bigint"),
+        r#"Lua Error: [string "line"]:1: emit: the column n is an integer, not 2.5"#,
+    );
+    assert_table_error(run("aaa", "n bigint"), "Lua Error: [string \"line\"]:1: syntax error");
+    assert_table_error(run("", "n"), "columns: the column n has no type");
+    assert_table_error(run("", "d date"), "columns: the type date of the column d is none of");
+}
+
+#[test]
+fn each_row_of_a_table() {
+    let json = Field::new("tags", DataType::Utf8, true).with_metadata([("dbdcx:type".to_owned(), "JSON".to_owned())]);
+    let schema = Arc::new(Schema::new(vec![
+        Field::new("id", DataType::Int64, true),
+        Field::new("text", DataType::Utf8, true),
+        json,
+    ]));
+    let columns: Vec<ArrayRef> = vec![
+        Arc::new(Int64Array::from(vec![Some(1), Some(2), None])),
+        Arc::new(StringArray::from(vec![Some("a b"), Some(""), Some("c")])),
+        Arc::new(StringArray::from(vec![Some("[10, 20]"), None, None])),
+    ];
+    let rows = RecordBatch::try_new(schema, columns).unwrap();
+    let script = r#"
+        for word in row.text:gmatch("%a+") do emit { id = row.id, word = word, tag = row.tags and row.tags[2] } end
+    "#;
+    let mut arguments = constants(&[script, "id bigint, word varchar, tag bigint"]);
+    arguments.extend([input(&[rows]), Argument::Text("row".into())]);
+    let batches = table("lua_each", arguments).unwrap();
+    assert_eq!(batches.len(), 1);
+    let expected: [ArrayRef; 3] = [
+        Arc::new(Int64Array::from(vec![Some(1), Some(1), None])),
+        Arc::new(StringArray::from(vec!["a", "b", "c"])),
+        Arc::new(Int64Array::from(vec![Some(20), Some(20), None])),
+    ];
+    assert_eq!(batches[0].columns(), expected);
+}
+
+#[test]
+fn each_row_in_parallel() {
+    let schema = Arc::new(Schema::new(vec![Field::new("n", DataType::Int64, true)]));
+    let batch = |first: i64| {
+        let numbers = Int64Array::from_iter_values(first..first + 1000);
+        RecordBatch::try_new(schema.clone(), vec![Arc::new(numbers)]).unwrap()
+    };
+    let batches: Vec<_> = (0..8).map(|index| batch(index * 1000)).collect();
+    // Two rows for each even number, none for the others
+    let script = "if context.n % 2 == 0 then emit { n = context.n } emit { n = context.n + 1 } end";
+    let mut arguments = constants(&[script, "n bigint"]);
+    arguments.push(input(&batches));
+    let output = table("lua_each", arguments).unwrap();
+    assert_eq!(integers(&output, 0), (0..8000).collect::<Vec<_>>());
+}
+
+#[test]
+fn rows_of_types_without_values_in_lua() {
+    let schema = Arc::new(Schema::new(vec![Field::new("d", DataType::Date32, true)]));
+    let rows = RecordBatch::try_new(schema, vec![Arc::new(Date32Array::from(vec![1]))]).unwrap();
+    let mut arguments = constants(&["emit {}", "n bigint"]);
+    arguments.push(input(&[rows]));
+    assert_table_error(
+        table("lua_each", arguments),
+        "the column d of the input is date32, which Lua does not have: cast it, e.g. to varchar",
+    );
 }

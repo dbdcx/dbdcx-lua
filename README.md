@@ -9,7 +9,8 @@
 ---
 
 A [dbdcx](https://github.com/dbdcx/dbdc-extension-sdk) extension that runs Lua scripts in queries, like the extension
-lua of DuckDB: `lua('return "Hello " .. context', 'World')`. [More](docs/lua.md).
+lua of DuckDB: `lua('return "Hello " .. context', 'World')`. The table functions `lua_table` and `lua_each` return the
+rows that a script emits. [More](docs/lua.md).
 
 ```sh
 bazel build //:lua   # bazel-bin/lua.wasm
