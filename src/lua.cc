@@ -11,114 +11,61 @@ using namespace dbdcx;
 
 namespace {
 
-/// The values of an argument for a batch: NULL if there are none.
-struct Column {
-    const ArrowArrayView* values = nullptr;
-    ArrowType type = NANOARROW_TYPE_NA;
+/// The strings of an argument for the rows of a batch.
+struct Strings {
+    /// The column of the batch; none for a constant
+    const ArrowArrayView* column = nullptr;
+    std::optional<std::string_view> constant;
+
+    /// That of a row; none for NULL.
+    std::optional<std::string_view> operator[](int64_t row) const {
+        if (!column) return constant;
+        if (ArrowArrayViewIsNull(column, row)) return std::nullopt;
+        auto view = ArrowArrayViewGetStringUnsafe(column, row);
+        return std::string_view(view.data, static_cast<size_t>(view.size_bytes));
+    }
 };
 
-/// The values of an argument for the rows of a batch: a column of the batch, or a constant of the metadata.
+/// A string argument: a constant of the call, or a column of the batches. The host binds the arguments to the
+/// parameters, Varchar and JSON, so they are strings, and NULL for those that the call leaves out.
 class Argument {
    public:
-    /// That at this position of the call; NULL if the call has none.
+    /// That at this position of the call.
     static Result<Argument> of(const Metadata& metadata, size_t position) {
-        Argument argument;
+        auto invalid = [position](std::string_view problem) {
+            return fail("argument " + std::to_string(position + 1) + " " + std::string(problem));
+        };
         const auto* arguments = metadata.root()->arguments();
-        if (!arguments || position >= arguments->size()) return argument;
+        if (!arguments || position >= arguments->size()) return invalid("is missing");
         const auto* scalar = arguments->Get(static_cast<flatbuffers::uoffset_t>(position))->data_as_ScalarArgument();
-        if (!scalar) return fail("argument " + std::to_string(position + 1) + " is no scalar");
+        if (!scalar) return invalid("is no value");
+        Argument argument;
         if (scalar->source() == functions::ArgumentSource::Input) {
             argument.index_ = scalar->field_index();
             return argument;
         }
-        const auto* stream = metadata.root()->scalar_arguments();
-        if (!scalar->value_available() || !stream) {
-            return fail("argument " + std::to_string(position + 1) + " has no value");
-        }
-        const auto& bytes = metadata.bytes();
-        auto constants = Array::from_stream(bytes.slice(stream->data() - bytes.data(), stream->size()));
-        if (!constants) return std::unexpected(std::move(constants.error()));
-        if (scalar->field() >= constants->columns()) {
-            return fail("argument " + std::to_string(position + 1) + " has no value");
-        }
-        argument.constants_ = std::move(*constants);
-        argument.index_ = scalar->field();
+        auto constant = metadata.optional_string_argument(position);
+        if (!constant) return std::unexpected(std::move(constant.error()));
+        argument.constant_ = std::move(*constant);
         return argument;
     }
 
-    /// Its values for this batch; none for NULL. The value of a row is at `row(row)`.
-    Result<Column> values(const Array& batch) const {
-        if (index_ < 0) return Column();
-        const Array& values = constants_ ? *constants_ : batch;
-        if (index_ >= values.columns()) return fail("the batch has no column " + std::to_string(index_));
-        // The type of the values, which their view has only for storage, e.g. int32 for date32
-        ArrowSchemaView schema;
-        ArrowError error;
-        if (ArrowSchemaViewInit(&schema, values.schema()->children[index_], &error) != NANOARROW_OK) {
-            return fail(error.message);
+    /// Its strings for this batch.
+    Result<Strings> values(const Array& batch) const {
+        if (index_ < 0) return Strings{.constant = constant_};
+        if (index_ >= batch.columns()) return fail("the batch has no column " + std::to_string(index_));
+        const auto* column = batch.column(index_);
+        if (column->storage_type != NANOARROW_TYPE_STRING) {
+            return fail("the column " + std::to_string(index_) + " is " + ArrowTypeString(column->storage_type) +
+                        " and not a string");
         }
-        return Column{values.column(index_), schema.type};
+        return Strings{.column = column, .constant = std::nullopt};
     }
-
-    int64_t row(int64_t row) const { return constants_ ? 0 : row; }
 
    private:
-    std::optional<Array> constants_;
+    std::optional<std::string> constant_;
     int64_t index_ = -1;
 };
-
-bool is_null(const Column& column, int64_t row) {
-    return column.type == NANOARROW_TYPE_NA || ArrowArrayViewIsNull(column.values, row);
-}
-
-/// A string of a row; none for NULL.
-Result<std::optional<std::string_view>> text(const Column& column, int64_t row, std::string_view what) {
-    if (is_null(column, row)) return std::nullopt;
-    const auto* values = column.values;
-    switch (column.type) {
-        case NANOARROW_TYPE_STRING:
-        case NANOARROW_TYPE_LARGE_STRING: {
-            auto view = ArrowArrayViewGetStringUnsafe(values, row);
-            return std::string_view(view.data, static_cast<size_t>(view.size_bytes));
-        }
-        default:
-            return fail(std::string(what) + " is no VARCHAR but " + ArrowTypeString(column.type));
-    }
-}
-
-/// The value of a row as Lua gets it. Integers stay integers, except the unsigned ones of 64 bits, which are numbers as
-/// in DuckDB.
-Result<lua::Value> value(const Column& column, int64_t row) {
-    if (is_null(column, row)) return std::monostate();
-    const auto* values = column.values;
-    switch (column.type) {
-        case NANOARROW_TYPE_BOOL:
-            return ArrowArrayViewGetIntUnsafe(values, row) != 0;
-        case NANOARROW_TYPE_INT8:
-        case NANOARROW_TYPE_INT16:
-        case NANOARROW_TYPE_INT32:
-        case NANOARROW_TYPE_INT64:
-        case NANOARROW_TYPE_UINT8:
-        case NANOARROW_TYPE_UINT16:
-        case NANOARROW_TYPE_UINT32:
-            return ArrowArrayViewGetIntUnsafe(values, row);
-        case NANOARROW_TYPE_UINT64:
-            return static_cast<double>(ArrowArrayViewGetUIntUnsafe(values, row));
-        case NANOARROW_TYPE_FLOAT:
-        case NANOARROW_TYPE_DOUBLE:
-            return ArrowArrayViewGetDoubleUnsafe(values, row);
-        case NANOARROW_TYPE_STRING:
-        case NANOARROW_TYPE_LARGE_STRING:
-        case NANOARROW_TYPE_BINARY:
-        case NANOARROW_TYPE_LARGE_BINARY: {
-            auto view = ArrowArrayViewGetBytesUnsafe(values, row);
-            return std::string_view(view.data.as_char, static_cast<size_t>(view.size_bytes));
-        }
-        default:
-            return fail(std::string("the context is ") + ArrowTypeString(column.type) +
-                        ", which Lua does not get: cast it to VARCHAR");
-    }
-}
 
 /// lua(script, context, name) and lua_json(script, context, name). An evaluator has a Lua state, which runs the
 /// script of each row in an environment of its own, with the context as the global `name`, by default `context`.
@@ -145,14 +92,12 @@ template <lua::Mode MODE> struct Lua : ScalarFunction {
         auto names = co_await name_.values(batch);
         ArrayBuilder results(NANOARROW_TYPE_STRING);
         for (int64_t row = 0; row < batch.length(); row++) {
-            auto script = co_await text(scripts, script_.row(row), "the script");
+            auto script = scripts[row];
             if (!script) {
                 results.values().append_null();
                 continue;
             }
-            auto context = co_await value(contexts, context_.row(row));
-            auto name = co_await text(names, name_.row(row), "the name");
-            auto step = sandbox_.start(*script, context, name.value_or("context"));
+            auto step = sandbox_.start(*script, contexts[row], names[row].value_or("context"));
             while (step.kind == lua::Step::Yielded) {
                 co_await cx.yield_now();
                 step = sandbox_.resume();
@@ -176,49 +121,7 @@ template <lua::Mode MODE> struct Lua : ScalarFunction {
     Argument name_;
 };
 
-#ifdef LUA_BROWSER_TESTS
-
-// The browser tests call only table functions: those of the same names run the scalar function on the constants of the
-// call, and return its result as one row.
-
-/// A batch of this many rows, without columns.
-Result<Array> rows(int64_t count) {
-    nanoarrow::UniqueSchema schema;
-    ArrowSchemaInit(schema.get());
-    if (ArrowSchemaSetTypeStruct(schema.get(), 0) != NANOARROW_OK) return fail("no schema");
-    nanoarrow::UniqueArray array;
-    if (ArrowArrayInitFromSchema(array.get(), schema.get(), nullptr) != NANOARROW_OK) return fail("no array");
-    array->length = count;
-    if (ArrowArrayFinishBuildingDefault(array.get(), nullptr) != NANOARROW_OK) return fail("no array");
-    return Array::make(std::move(schema), std::move(array));
-}
-
-template <lua::Mode MODE> Future<Buffer> evaluate_once(const Buffer& state, Worker& worker) {
-    auto metadata = co_await Metadata::parse(state);
-    auto evaluator = co_await Lua<MODE>::prepare_evaluator(metadata, Buffer(), worker);
-    auto results = co_await evaluator.evaluate(co_await rows(1), worker);
-    co_await worker.emit_rows(co_await results.as_column("result"));
-    co_return Buffer();
-}
-
-template <lua::Mode MODE> struct Table {
-    static Future<Description> describe_call(const Metadata&, const HostContext&) {
-        co_return co_await Description::from_fields({{"result", NANOARROW_TYPE_STRING}});
-    }
-
-    static TaskGenerator run(const Metadata& metadata, Scheduler&) {
-        co_yield Task(evaluate_once<MODE>).constant_state(metadata.bytes()).produces_output();
-    }
-};
-
-#endif
-
 }  // namespace
 
 DBDCX_SCALAR("lua", Lua<lua::Mode::Text>)
 DBDCX_SCALAR("lua_json", Lua<lua::Mode::Json>)
-
-#ifdef LUA_BROWSER_TESTS
-DBDCX_TABLE("lua", Table<lua::Mode::Text>)
-DBDCX_TABLE("lua_json", Table<lua::Mode::Json>)
-#endif

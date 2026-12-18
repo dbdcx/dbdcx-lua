@@ -132,27 +132,19 @@ void push_json(lua_State* L, const char* name) {
     lua_remove(L, -2);
 }
 
-/// Pushes the context: JSON text decoded, in the mode of JSON, and the value as it is otherwise.
+/// Pushes the context: nil for NULL, the JSON decoded in the mode of JSON, and the string otherwise.
 void push_context(lua_State* L, const Value& context) {
-    if (const auto* text = std::get_if<std::string_view>(&context)) {
-        if (state_of(L).mode == Mode::Json) {
-            push_json(L, "decode");
-            lua_pushlstring(L, text->data(), text->size());
-            // The value, the position after it, and the error, if any
-            lua_call(L, 1, 3);
-            if (lua_isstring(L, -1)) lua_error(L);
-            lua_pop(L, 2);
-        } else {
-            lua_pushlstring(L, text->data(), text->size());
-        }
-    } else if (const auto* boolean = std::get_if<bool>(&context)) {
-        lua_pushboolean(L, *boolean);
-    } else if (const auto* integer = std::get_if<int64_t>(&context)) {
-        lua_pushinteger(L, *integer);
-    } else if (const auto* number = std::get_if<double>(&context)) {
-        lua_pushnumber(L, *number);
-    } else {
+    if (!context) {
         lua_pushnil(L);
+    } else if (state_of(L).mode == Mode::Json) {
+        push_json(L, "decode");
+        lua_pushlstring(L, context->data(), context->size());
+        // The value, the position after it, and the error, if any
+        lua_call(L, 1, 3);
+        if (lua_isstring(L, -1)) lua_error(L);
+        lua_pop(L, 2);
+    } else {
+        lua_pushlstring(L, context->data(), context->size());
     }
 }
 

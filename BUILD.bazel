@@ -73,22 +73,11 @@ rust_test(
     ],
 )
 
-# The browser test host calls only table functions. This extension has table functions of the same names, which run
-# the scalar functions on their arguments (tests/browser/dbdcx.yaml).
-dbdcx_cc(
-    name = "lua_browser",
-    srcs = ["src/lua.cc"],
-    copts = COPTS + ["-DLUA_BROWSER_TESTS"],
-    logos = [],
-    manifest = "tests/browser/dbdcx.yaml",
-    deps = [":script"],
-)
-
 # The extension in browsers: browser_test_chromium, browser_test_firefox and browser_test_webkit
 dbdcx_browser_test(
     name = "browser_test",
     srcs = ["tests/browser.mjs"],
-    extension = ":lua_browser",
+    extension = ":lua",
 )
 
 cc_test(

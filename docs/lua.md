@@ -40,27 +40,15 @@ The first value that the script returns, as text:
 
 `lua_json` decodes the context with [dkjson](https://dkolf.de/dkjson-lua/) 2.8: objects and arrays are tables, null is
 nil. It encodes the first result with dkjson: nil is `null`, a table is an array if its keys are 1 to n and an object
-otherwise. Functions and coroutines cannot be encoded: `type 'function' is not supported by JSON.` A context that is not
-a string, e.g. a number of a host that passes it as it is, is the value itself.
+otherwise. Functions and coroutines cannot be encoded: `type 'function' is not supported by JSON.`
 
 ### Types of the context
 
 The manifest declares the context of `lua` as Varchar and that of `lua_json` as JSON, as a function has one signature.
-A host that casts arguments to the declared types passes the context as text, e.g. `5` as `"5"`. Lua takes strings that
-are numbers in arithmetic, so `return context + 1` is `6`; but `if context` is true also for `'false'`, and `math.type`
-is nil.
-
-A host that passes the context with its own type, like `dbdcx-driver`, gives Lua the types of DuckDB:
-
-| Arrow | Lua |
-| --- | --- |
-| Boolean | true or false |
-| Int8, Int16, Int32, Int64, UInt8, UInt16, UInt32 | An integer |
-| UInt64 | A float, as in DuckDB: `5.0` |
-| Float32, Float64 | A float |
-| Utf8, Binary | A string |
-
-Other types, e.g. dates and decimals, are an error: cast them to Varchar. DuckDB casts them itself.
+Hosts bind calls to it as SQL does: the context is text, and a number, a boolean or a date must be cast to Varchar,
+e.g. `lua('return context + 1', x::VARCHAR)`; a call with another type does not bind. Lua takes strings that are
+numbers in arithmetic, so `return context + 1` is `6` for `'5'`; but `if context` is true also for `'false'`, and
+`math.type` is nil.
 
 ## Errors
 
@@ -92,7 +80,7 @@ which cannot preempt. Coroutines of the script, and functions that Lua calls fro
 ## Differences from DuckDB
 
 - **One signature.** DuckDB has overloads of `lua` for Varchar, the integers, the floats and Boolean; here the context
-  is declared as Varchar (Types of the context).
+  is Varchar, to which other types must be cast (Types of the context).
 - **Globals.** DuckDB runs the rows of a vector, up to 2048, in one Lua state: globals of a script are there in the next
   row, except the context. Here every row has an environment of its own.
 - **Sandbox.** DuckDB opens every library of Lua, with io, os and package. Here scripts have the safe ones, at most
@@ -116,12 +104,11 @@ bazel build -c opt //:lua   # bazel-bin/lua.wasm
 bazel test //...
 ```
 
-- `lua_test` runs the tests of the extension of DuckDB (`test/sql/*.test`), and those of what is new here, on
-  `dbdcx-driver`.
+- `lua_test` runs the tests of the extension of DuckDB (`test/sql/*.test`), those of numbers with the numbers as text,
+  and those of what is new here, on `dbdcx-driver`, which binds the calls to the types of the parameters.
 - `unit_test` runs the sandbox natively, with the address and undefined behavior sanitizers: yields, memory, UTF-8.
-- `browser_test_chromium`, `browser_test_firefox` and `browser_test_webkit` run the functions in browsers, on the
-  browser test host of the SDK. That host calls only table functions, so they run `lua_browser`, the extension with
-  table functions `lua` and `lua_json` of one row (`tests/browser/dbdcx.yaml`).
+- `browser_test_chromium`, `browser_test_firefox` and `browser_test_webkit` run the functions in browsers, on rows of
+  arguments, on the browser test host of the SDK.
 - `clang_format_test`, `rustfmt_test` and `clippy_test` check the code. `bazel run @dbdcx//bazel:clang_format` and
   `bazel run @dbdcx//bazel:rustfmt` format it.
 

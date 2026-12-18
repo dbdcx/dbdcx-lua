@@ -63,11 +63,12 @@ void results_are_text() {
     CHECK_EQ(run(lua, "return _VERSION"), "Lua 5.5");
 }
 
-void contexts_keep_their_types() {
+void contexts_are_strings() {
     auto lua = sandbox();
-    CHECK_EQ(run(lua, "return math.type(context)", int64_t{5}), "integer");
-    CHECK_EQ(run(lua, "return context", 5.0), "5.0");
-    CHECK_EQ(run(lua, "return type(context)", true), "boolean");
+    CHECK_EQ(run(lua, "return type(context)", "5"), "string");
+    // Lua takes strings that are numbers in arithmetic
+    CHECK_EQ(run(lua, "return context + 1", "5"), "6");
+    CHECK_EQ(run(lua, "return tostring(math.type(context))", "5"), "nil");
     CHECK_EQ(run(lua, "return context == nil", Value()), "true");
     CHECK_EQ(run(lua, "return #context", std::string_view("a\0b", 3)), "3");
     CHECK_EQ(run(lua, "return c .. tostring(context)", std::string_view("x"), "c"), "xnil");
@@ -130,7 +131,7 @@ void rows_have_their_own_globals() {
     // Scripts in the cache keep running with the environment of their row
     for (int i = 0; i < 200; i++) {
         auto script = "return context + " + std::to_string(i % 70);
-        CHECK_EQ(run(lua, script, int64_t{i}), std::to_string(i + i % 70));
+        CHECK_EQ(run(lua, script, std::to_string(i)), std::to_string(i + i % 70));
     }
 }
 
@@ -143,7 +144,7 @@ void json_is_decoded_and_encoded() {
     CHECK_EQ(run(lua, "return context * -1", std::string_view("5")), "-5");
     CHECK_EQ(run(lua, "return context", std::string_view("null")), "null");
     CHECK_EQ(run(lua, "return"), "null");
-    CHECK_EQ(run(lua, "return context + 1", int64_t{1}), "2");
+    CHECK_EQ(run(lua, "return context + 1", "1"), "2");
     CHECK_EQ(error(lua, "return print"), "type 'function' is not supported by JSON.");
     CHECK(error(lua, "return 1", std::string_view("[1,")).find("unterminated") != std::string::npos);
     auto deep = std::string(100000, '[') + std::string(100000, ']');
@@ -204,7 +205,7 @@ void utf8_is_checked() {
 
 int main() {
     results_are_text();
-    contexts_keep_their_types();
+    contexts_are_strings();
     errors_have_the_messages_of_lua();
     sandbox_has_only_safe_libraries();
     rows_have_their_own_globals();

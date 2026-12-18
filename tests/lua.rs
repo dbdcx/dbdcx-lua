@@ -1,14 +1,11 @@
 //! The tests of the extension lua of DuckDB (test/sql/*.test), and those of what is new here, through `dbdcx-driver`.
-//! A test of DuckDB is a query; here it is a call with the same arguments, constants or columns of one batch.
+//! A test of DuckDB is a query; here it is a call with the same arguments, constants or columns of one batch. The
+//! driver binds them to the parameters, which are Varchar and JSON, so numbers are text here.
 
 use std::sync::{Arc, LazyLock};
 
 use dbdcx::arrow_array::cast::AsArray;
-use dbdcx::arrow_array::{
-    Array, ArrayRef, BooleanArray, Date32Array, Float32Array, Float64Array, Int8Array, Int16Array, Int32Array,
-    Int64Array, RecordBatch, RecordBatchOptions, StringArray, UInt8Array, UInt16Array, UInt32Array, UInt64Array,
-    new_null_array,
-};
+use dbdcx::arrow_array::{Array, ArrayRef, Date32Array, Int32Array, RecordBatch, RecordBatchOptions, StringArray};
 use dbdcx::arrow_ipc::writer::StreamWriter;
 use dbdcx::arrow_schema::{DataType, Field, Schema};
 use dbdcx_driver::{Argument, Call, Extension, Kind};
@@ -20,12 +17,8 @@ static EXTENSION: LazyLock<Extension> = LazyLock::new(|| {
 
 /// An argument of a call: a constant, or a column with a value for each row.
 enum Arg {
-    Constant(ArrayRef),
+    Constant(Argument),
     Column(ArrayRef),
-}
-
-fn constant(array: impl Array + 'static) -> Arg {
-    Arg::Constant(Arc::new(array))
 }
 
 fn column(array: impl Array + 'static) -> Arg {
@@ -33,20 +26,22 @@ fn column(array: impl Array + 'static) -> Arg {
 }
 
 fn text(value: &str) -> Arg {
-    constant(StringArray::from(vec![value]))
+    Arg::Constant(Argument::Text(value.into()))
 }
 
 fn null() -> Arg {
-    Arg::Constant(new_null_array(&DataType::Utf8, 1))
+    Arg::Constant(Argument::Null)
 }
 
 fn texts(values: &[Option<&str>]) -> Arg {
     column(StringArray::from(values.to_vec()))
 }
 
-/// The integers of `range(0, 5)`, NULL below `null_below`.
+/// The integers of `range(0, 5)` as text, NULL below `null_below`.
 fn range(null_below: i64) -> Arg {
-    column(Int64Array::from_iter((0..5).map(|i| (i >= null_below).then_some(i))))
+    column(StringArray::from_iter(
+        (0..5).map(|i| (i >= null_below).then(|| i.to_string())),
+    ))
 }
 
 type Results = Result<Vec<Option<String>>, String>;
@@ -80,7 +75,7 @@ fn call_rows(function: &str, rows: usize, arguments: Vec<Arg>) -> Results {
         match argument {
             Arg::Constant(value) => {
                 after_columns |= input.is_none();
-                call.arguments.push(Argument::Constant(value));
+                call.arguments.push(value);
             }
             Arg::Column(_) => {
                 assert!(!after_columns, "the columns must follow each other");
@@ -180,49 +175,30 @@ fn scripts() {
     );
 }
 
-// test/sql/lua_integer.test
+// test/sql/lua_integer.test, with the numbers as text: the context is Varchar, to which SQL does not cast numbers
+// (docs/lua.md, Types of the context)
 
 #[test]
-fn numbers_and_booleans() {
-    let context = |value: Arg| lua(vec![text("return context"), value]);
-    assert_eq!(context(constant(Int32Array::from(vec![5]))), one("5"));
+fn numbers_as_text() {
+    let context = |value: &str| lua(vec![text("return context"), text(value)]);
+    assert_eq!(context("5"), one("5"));
+    assert_eq!(context("5.0"), one("5.0"));
+    assert_eq!(context("-5"), one("-5"));
     assert_error(
-        lua(vec![text("++++"), constant(Int32Array::from(vec![5]))]),
+        lua(vec![text("++++"), text("5")]),
         r#"Lua Error: [string "line"]:1: unexpected symbol near '+'"#,
     );
-    assert_eq!(
-        lua(vec![
-            text(r#"return "aa" .. context"#),
-            constant(Int32Array::from(vec![100]))
-        ]),
-        one("aa100")
-    );
-    assert_eq!(context(constant(Float32Array::from(vec![5.0]))), one("5.0"));
-    assert_eq!(context(constant(Float64Array::from(vec![5.0]))), one("5.0"));
-    assert_eq!(context(constant(Int8Array::from(vec![5]))), one("5"));
-    assert_eq!(context(constant(Int8Array::from(vec![-5]))), one("-5"));
-    assert_eq!(context(constant(UInt8Array::from(vec![5]))), one("5"));
-    assert_eq!(context(constant(Int16Array::from(vec![5]))), one("5"));
-    assert_eq!(context(constant(Int16Array::from(vec![-5]))), one("-5"));
-    assert_eq!(context(constant(UInt16Array::from(vec![5]))), one("5"));
-    assert_eq!(context(constant(Int32Array::from(vec![-5]))), one("-5"));
-    assert_eq!(context(constant(UInt32Array::from(vec![5]))), one("5"));
-    assert_eq!(context(constant(Int64Array::from(vec![5]))), one("5"));
-    assert_eq!(context(constant(Int64Array::from(vec![-5]))), one("-5"));
-    // Unsigned integers of 64 bits are numbers, as in DuckDB
-    assert_eq!(context(constant(UInt64Array::from(vec![5]))), one("5.0"));
-    let ubigint = || constant(UInt64Array::from(vec![5]));
-    assert_eq!(lua(vec![text("return abc"), ubigint(), text("abc")]), one("5.0"));
-    assert_eq!(lua(vec![text("return abc"), ubigint(), text("abc2")]), one("nil"));
+    assert_eq!(lua(vec![text(r#"return "aa" .. context"#), text("100")]), one("aa100"));
+    // Lua takes strings that are numbers in arithmetic
+    assert_eq!(lua(vec![text("return context + 1"), text("5")]), one("6"));
+    assert_eq!(lua(vec![text("return context * 1.0"), text("5")]), one("5.0"));
+    assert_eq!(lua(vec![text("return abc"), text("5"), text("abc")]), one("5"));
+    assert_eq!(lua(vec![text("return abc"), text("5"), text("abc2")]), one("nil"));
+    // Every string is true, also false
     let branch = r#"if context then return "a" else return "b" end"#;
-    assert_eq!(
-        lua(vec![text(branch), constant(BooleanArray::from(vec![true]))]),
-        one("a")
-    );
-    assert_eq!(
-        lua(vec![text(branch), constant(BooleanArray::from(vec![false]))]),
-        one("b")
-    );
+    assert_eq!(lua(vec![text(branch), text("true")]), one("a"));
+    assert_eq!(lua(vec![text(branch), text("false")]), one("a"));
+    assert_eq!(lua(vec![text(branch), null()]), one("b"));
     assert_eq!(
         lua(vec![text(r#"return "abc" .. context"#), range(0)]),
         ok(&some(&["abc0", "abc1", "abc2", "abc3", "abc4"]))
@@ -232,11 +208,38 @@ fn numbers_and_booleans() {
     assert_eq!(lua(vec![text(branch), range(3)]), ok(&some(&["a", "a", "a", "b", "b"])));
 }
 
+#[test]
+fn arguments_of_other_types_are_rejected() {
+    // DuckDB has overloads of lua for numbers and booleans; here the call does not bind
+    let rejected = |function: &str, arguments: Vec<Arg>, message: &str| {
+        assert_error(call_rows(function, 1, arguments), message);
+    };
+    let context = |value: Argument| vec![text("return context"), Arg::Constant(value)];
+    let message = |given: &str| format!("argument 2 of lua, context, is {given} and not Utf8");
+    rejected("lua", context(Argument::Integer(5)), &message("Int64"));
+    rejected("lua", context(Argument::Float(5.0)), &message("Float64"));
+    rejected("lua", context(Argument::Boolean(true)), &message("Boolean"));
+    let date = Argument::Constant(Arc::new(Date32Array::from(vec![0])));
+    rejected("lua", context(date), &message("Date32"));
+    let integers = vec![text("return context"), column(Int32Array::from(vec![1, 2]))];
+    rejected("lua", integers, &message("Int32"));
+    let script = vec![Arg::Constant(Argument::Integer(1))];
+    rejected("lua", script, "argument 1 of lua, script, is Int64 and not Utf8");
+    let json = vec![text("return context"), Arg::Constant(Argument::Integer(1))];
+    rejected(
+        "lua_json",
+        json,
+        "argument 2 of lua_json, context, is Int64 and not Utf8",
+    );
+}
+
 // test/sql/lua_varchar.test
 
 #[test]
 fn strings() {
     assert_eq!(lua(vec![null(), text("abc")]), ok(&[None]));
+    // Left out, the context is NULL
+    assert_eq!(lua(vec![text("return context == nil")]), one("true"));
     assert_eq!(lua(vec![text("return context"), text("abc")]), one("abc"));
     assert_eq!(lua(vec![text(r#"return "aa" .. context"#), text("cc")]), one("aacc"));
     assert_eq!(lua(vec![text("return 1 > 2"), text("")]), one("false"));
@@ -361,7 +364,7 @@ fn json() {
     let overflow = lua_json(vec![text("return type(context)"), text(&deep)]).unwrap_err();
     assert!(overflow.contains(r#"Lua Error: [string "dkjson.lua"]:"#), "{overflow}");
     assert!(overflow.ends_with(": stack overflow"), "{overflow}");
-    // DuckDB casts the integers to JSON; the extension takes them as they are, too
+    // DuckDB casts the integers to JSON, which is text
     let script = Some("return context == 1");
     assert_eq!(
         lua_json(vec![texts(&[script, script, script, None, None]), range(0)]),
@@ -390,11 +393,7 @@ fn sandbox() {
 }
 
 #[test]
-fn values_that_lua_does_not_get() {
-    assert_error(
-        lua(vec![text("return context"), constant(Date32Array::from(vec![0]))]),
-        "the context is date32, which Lua does not get: cast it to VARCHAR",
-    );
+fn text_that_is_not_utf8() {
     assert_error(
         lua(vec![text(r#"return "\255""#)]),
         "the result of the script is not UTF-8",
@@ -405,11 +404,11 @@ fn values_that_lua_does_not_get() {
 #[test]
 fn evaluators_in_parallel() {
     // Batches of an input stream are morsels, which workers on several instances evaluate
-    let schema = Arc::new(Schema::new(vec![Field::new("c0", DataType::Int64, true)]));
+    let schema = Arc::new(Schema::new(vec![Field::new("c0", DataType::Utf8, true)]));
     let mut bytes = vec![];
     let mut writer = StreamWriter::try_new(&mut bytes, &schema).unwrap();
     for batch in 0..8 {
-        let numbers = Int64Array::from_iter_values(batch * 1000..(batch + 1) * 1000);
+        let numbers = StringArray::from_iter_values((batch * 1000..(batch + 1) * 1000).map(|i: i64| i.to_string()));
         writer
             .write(&RecordBatch::try_new(schema.clone(), vec![Arc::new(numbers)]).unwrap())
             .unwrap();

@@ -1,21 +1,40 @@
-// The functions in a browser: the extension runs on the browser test host of the SDK, each instance in a Web Worker. The
-// host calls only table functions, so lua_browser has lua and lua_json as table functions too (BUILD.bazel).
+// The functions in a browser: the extension runs on the browser test host of the SDK, each instance in a Web Worker,
+// which runs the scalar functions on rows of arguments.
 
-export default ({ run, assert, assertEqual }) => {
-    const call = async (name, args) => (await run({ name, arguments: args })).rows;
-    const lua = (...args) => call('lua', args);
+export default ({ scalar, assert, assertEqual }) => {
+    // The results of a function on rows of arguments
+    const call = async (name, rows, constants) => (await scalar({ name, rows, constants })).results;
+    // The result of lua for one row
+    const lua = async (...args) => (await call('lua', [args]))[0];
     const error = (name, ...args) =>
-        call(name, args).then(
+        call(name, [args]).then(
             () => 'no error',
             e => e.message,
         );
 
     describe('lua', () => {
         it('runs a script', async () => {
-            assertEqual(await lua('return 1 + 2'), [['3']], 'the result');
-            assertEqual(await lua('return _VERSION'), [['Lua 5.5']], 'the version');
-            assertEqual(await lua('return "aa" .. context', 'cc'), [['aacc']], 'the context');
-            assertEqual(await lua('return ctx', 'abc', 'ctx'), [['abc']], 'the context of another name');
+            assertEqual(await lua('return 1 + 2'), '3', 'the result');
+            assertEqual(await lua('return _VERSION'), 'Lua 5.5', 'the version');
+            assertEqual(await lua('return "aa" .. context', 'cc'), 'aacc', 'the context');
+            assertEqual(await lua('return ctx', 'abc', 'ctx'), 'abc', 'the context of another name');
+            assertEqual(await lua('return context == nil', null), 'true', 'a NULL context');
+        });
+
+        it('runs the script of every row with its context', async () => {
+            const rows = [
+                ['return "Hello " .. context', 'World', null],
+                ['return context + 1', '41', null],
+                [null, 'x', null],
+                ['return n:upper()', 'ada', 'n'],
+            ];
+            assertEqual(await call('lua', rows), ['Hello World', '42', null, 'ADA'], 'the results');
+        });
+
+        it('runs the scripts of the rows with a constant context', async () => {
+            const rows = [['return context'], ['return ctx:upper()'], [null]];
+            const results = await call('lua', rows, ['abc', 'ctx']);
+            assertEqual(results, ['nil', 'ABC', null], 'the results');
         });
 
         it('fails with the errors of Lua', async () => {
@@ -27,29 +46,38 @@ export default ({ run, assert, assertEqual }) => {
 
         it('catches errors with pcall', async () => {
             const result = await lua("local ok, e = pcall(error, 'y', 0) return tostring(ok) .. e");
-            assertEqual(result, [['falsey']], 'the result');
+            assertEqual(result, 'falsey', 'the result');
         });
 
         it('has a sandbox', async () => {
-            assertEqual(await lua('return type(io) .. type(os) .. type(require)'), [['nilnilnil']], 'the libraries');
+            assertEqual(await lua('return type(io) .. type(os) .. type(require)'), 'nilnilnil', 'the libraries');
         });
 
         it('yields when the host wants its thread back', async () => {
-            const { rows, yields } = await run({
+            const { results, yields } = await scalar({
                 name: 'lua',
-                arguments: ['local n = 0 for i = 1, 1000000 do n = n + i end return n'],
+                rows: [['local n = 0 for i = 1, 1000000 do n = n + i end return n']],
                 yieldWhenRunning: 1,
             });
-            assertEqual(rows, [['500000500000']], 'the result');
+            assertEqual(results, ['500000500000'], 'the result');
             assert(yields > 10, `${yields} yields`);
+        });
+
+        it('takes the context only as text', async () => {
+            const message = await error('lua', 'return context', 5);
+            assert(message.includes('argument 2 of lua, context, is Int64 and not Utf8'), message);
         });
     });
 
     describe('lua_json', () => {
         it('decodes and encodes JSON', async () => {
-            const string = await call('lua_json', ['return context["hello"]', '{"hello":"world"}']);
-            assertEqual(string, [['"world"']], 'a string');
-            assertEqual(await call('lua_json', ['return {context[1], 123}', '["a"]']), [['["a",123]']], 'an array');
+            const string = await call('lua_json', [['return context["hello"]', '{"hello":"world"}']]);
+            assertEqual(string, ['"world"'], 'a string');
+            const arrays = await call('lua_json', [
+                ['return {context[1], 123}', '["a"]'],
+                ['return context[1] + context[2]', '[1, 2]'],
+            ]);
+            assertEqual(arrays, ['["a",123]', '3'], 'arrays');
         });
 
         it('fails on what JSON does not have', async () => {

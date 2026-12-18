@@ -1,25 +1,24 @@
 #pragma once
 
 #include <cstddef>
-#include <cstdint>
 #include <expected>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
-#include <variant>
 
 // Lua scripts in a sandbox, without the SDK: the unit tests run them natively.
 namespace lua {
 
-/// A value of SQL as a script gets it: NULL is nil, then a boolean, an integer, a number or a string.
-using Value = std::variant<std::monostate, bool, int64_t, double, std::string_view>;
+/// The context of a script, Varchar or JSON: a string, or none for NULL, which is nil.
+using Value = std::optional<std::string_view>;
 
 /// How a script gets its context and returns its result.
 enum class Mode {
-    /// The context as it is, the result as text: `lua`.
+    /// The context as a string, the result as text: `lua`.
     Text,
-    /// A string context is JSON, which the script gets decoded, and the result is encoded as JSON: `lua_json`.
+    /// The context is JSON, which the script gets decoded, and the result is encoded as JSON: `lua_json`.
     Json,
 };
 
