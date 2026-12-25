@@ -75,20 +75,27 @@ class Argument {
 
 /// lua(script, context, name) and lua_json(script, context, name). An evaluator has a Lua state, which runs the
 /// script of each row in an environment of its own, with the context as the global `name`, by default `context`.
-template <lua::Mode MODE> struct Lua : ScalarFunction {
+template <lua::Mode MODE> struct Lua {
     static Future<Description> describe_call(const Metadata&, const HostContext&) {
         if (MODE == lua::Mode::Text) co_return co_await Description::scalar(NANOARROW_TYPE_STRING);
         co_return co_await Description::from_fields(
             {{.name = "result", .type = NANOARROW_TYPE_STRING, .metadata = {{"dbdcx:type", "JSON"}}}});
     }
 
-    static Future<Lua> prepare_evaluator(const Metadata& metadata, const Buffer&, const HostContext&) {
+    static Future<void> run(const Metadata& metadata, ScalarRunContext& cx) {
+        co_await cx.yield_work(ScalarWork::from_worker<run_batches>().constant_state(metadata.bytes()));
+    }
+
+    static Future<Buffer> run_batches(const Buffer& state, ScalarWorker& worker) {
+        auto metadata = co_await Metadata::parse(state);
         auto script = co_await Argument::of(metadata, 0);
         auto context = co_await Argument::of(metadata, 1);
         auto name = co_await Argument::of(metadata, 2);
         auto sandbox = lua::Sandbox::create(MODE);
         if (!sandbox) co_return fail("Lua Error: " + sandbox.error());
-        co_return Lua(std::move(*sandbox), std::move(script), std::move(context), std::move(name));
+        Lua evaluator(std::move(*sandbox), std::move(script), std::move(context), std::move(name));
+        co_await worker.map_batches([&](const Array& batch, Reporter& cx) { return evaluator.evaluate(batch, cx); });
+        co_return Buffer();
     }
 
     Future<Array> evaluate(const Array& batch, Reporter& cx) {
@@ -283,10 +290,10 @@ struct LuaTable {
         co_return description;
     }
 
-    static TaskGenerator run(const Metadata& metadata, Scheduler& scheduler) {
+    static WorkGenerator run(const Metadata& metadata, RunContext& scheduler) {
         auto parts = co_await number_of_parts(metadata);
         scheduler.estimate(static_cast<uint64_t>(parts));
-        co_yield Task(run_parts)
+        co_yield TableWork(run_parts)
             .constant_state(metadata.bytes())
             .consumes_morsels(number_parts, std::vector{parts})
             .produces_output();
@@ -392,8 +399,8 @@ struct LuaEach {
         co_return description;
     }
 
-    static TaskGenerator run(const Metadata& metadata, Scheduler&) {
-        co_yield Task(run_rows).constant_state(metadata.bytes()).consumes_input(0).produces_output();
+    static WorkGenerator run(const Metadata& metadata, RunContext&) {
+        co_yield TableWork(run_rows).constant_state(metadata.bytes()).consumes_input(0).produces_output();
     }
 };
 
