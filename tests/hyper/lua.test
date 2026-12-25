@@ -1,0 +1,35 @@
+query N
+SELECT lua('return "Hello " .. n:upper()', name, 'n')
+FROM (VALUES ('Ada'), ('Grace')) AS t(name)
+ORDER BY name
+----
+Hello ADA
+Hello GRACE
+
+query N
+SELECT lua_json('return { sum = context[1] + context[2] }', '[1, 2]') ->> 'sum'
+----
+3
+
+statement error 22000 user
+SELECT lua('aaa')
+
+# Parts run in parallel
+query tsv NN
+SELECT count(*), sum(n)
+FROM lua_table('for i = part, 100000, parts do emit { n = i } end', 'n bigint', NULL, NULL, 8)
+----
+100000	5000050000
+
+query tsv NN
+SELECT * FROM lua_each(
+  'for word in context.text:gmatch("%a+") do emit { id = context.id, word = word } end',
+  'id bigint, word varchar',
+  TABLE(SELECT * FROM (VALUES (1, 'a rose is'), (2, 'a rose')) AS t(id, text)))
+ORDER BY id, word
+----
+1	a
+1	is
+1	rose
+2	a
+2	rose
