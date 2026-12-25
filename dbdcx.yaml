@@ -5,7 +5,7 @@ description: >
   value of the row as the global context and returns what the script returns as text; lua_json does the same with JSON.
   The table functions lua_table and lua_each return the rows that a script emits, from nothing or for each row of a table.
   The scripts run in a sandbox of Lua 5.5, without files, processes or modules.
-version: 0.0.1
+version: 0.0.2
 logo:
   light_theme: logo/light.svg
   dark_theme: logo/dark.svg
