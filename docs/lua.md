@@ -178,6 +178,8 @@ bazel test //...
   columns and rows of the table functions.
 - `browser_test_chromium`, `browser_test_firefox` and `browser_test_webkit` run the functions in browsers, on rows of
   arguments, and `lua_table`, on the browser test host of the SDK, which has no table inputs for `lua_each`.
+- `hyper_test_chromium` runs SQL on the extension in Hyper ([tests/hyper.mjs](../tests/hyper.mjs)), with the hyperdb-wasm
+  of the SDK.
 - `clang_format_test`, `rustfmt_test` and `clippy_test` check the code. `bazel run @dbdcx//bazel:clang_format` and
   `bazel run @dbdcx//bazel:rustfmt` format it.
 

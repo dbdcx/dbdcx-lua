@@ -1,4 +1,4 @@
-load("@dbdcx//bazel:defs.bzl", "clang_format_test", "clippy_test", "dbdcx_browser_test", "dbdcx_cc", "rustfmt_test")
+load("@dbdcx//bazel:defs.bzl", "clang_format_test", "clippy_test", "dbdcx_browser_test", "dbdcx_cc", "dbdcx_hyper_test", "rustfmt_test")
 load("@rules_cc//cc:cc_library.bzl", "cc_library")
 load("@rules_cc//cc:cc_test.bzl", "cc_test")
 load("@rules_rust//rust:defs.bzl", "rust_test")
@@ -81,6 +81,13 @@ rust_test(
 dbdcx_browser_test(
     name = "browser_test",
     srcs = ["tests/browser.mjs"],
+    extension = ":lua",
+)
+
+# SQL on the extension in Hyper: hyper_test_chromium
+dbdcx_hyper_test(
+    name = "hyper_test",
+    srcs = ["tests/hyper.mjs"],
     extension = ":lua",
 )
 
