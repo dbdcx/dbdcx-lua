@@ -202,7 +202,7 @@ Isaac Brodsky, MIT License.
 extension carries as it is.
 
 The logo is [that of Lua](https://www.lua.org/images/), Copyright © 1998 Lua.org, graphic design by Alexandre
-Nakonechnyj.
+Nakonechnyj. The monochrome version is adapted from it.
 
 The extension contains [Lua](https://www.lua.org) 5.5.0:
 
