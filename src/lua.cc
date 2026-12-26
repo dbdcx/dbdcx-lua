@@ -290,9 +290,9 @@ struct LuaTable {
         co_return description;
     }
 
-    static WorkGenerator run(const Metadata& metadata, RunContext& scheduler) {
+    static WorkGenerator run(const Metadata& metadata, RunContext& cx) {
         auto parts = co_await number_of_parts(metadata);
-        scheduler.estimate(static_cast<uint64_t>(parts));
+        cx.estimate(static_cast<uint64_t>(parts));
         co_yield Work(run_parts)
             .constant_state(metadata.bytes())
             .consumes_morsels(number_parts, std::vector{parts})
