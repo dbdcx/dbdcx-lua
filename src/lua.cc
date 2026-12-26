@@ -210,7 +210,7 @@ class Emitter {
     Future<void> flush(Worker& worker) {
         if (!rows_) co_return;
         auto rows = std::exchange(rows_, nullptr);
-        co_await worker.emit_rows(co_await rows->finish());
+        co_await worker.yield_rows(co_await rows->finish());
     }
 
    private:
