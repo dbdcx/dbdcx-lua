@@ -201,6 +201,9 @@ Isaac Brodsky, MIT License.
 [dkjson](https://dkolf.de/dkjson-lua/) is by David Heiko Kolf, MIT License; its notice is in the module, which the
 extension carries as it is.
 
+The logo is [that of Lua](https://www.lua.org/images/), Copyright © 1998 Lua.org, graphic design by Alexandre
+Nakonechnyj.
+
 The extension contains [Lua](https://www.lua.org) 5.5.0:
 
 ```
