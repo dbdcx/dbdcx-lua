@@ -293,7 +293,7 @@ struct LuaTable {
     static WorkGenerator run(const Metadata& metadata, RunContext& scheduler) {
         auto parts = co_await number_of_parts(metadata);
         scheduler.estimate(static_cast<uint64_t>(parts));
-        co_yield TableWork(run_parts)
+        co_yield Work(run_parts)
             .constant_state(metadata.bytes())
             .consumes_morsels(number_parts, std::vector{parts})
             .produces_output();
@@ -400,7 +400,7 @@ struct LuaEach {
     }
 
     static WorkGenerator run(const Metadata& metadata, RunContext&) {
-        co_yield TableWork(run_rows).constant_state(metadata.bytes()).consumes_input(0).produces_output();
+        co_yield Work(run_rows).constant_state(metadata.bytes()).consumes_input(0).produces_output();
     }
 };
 
