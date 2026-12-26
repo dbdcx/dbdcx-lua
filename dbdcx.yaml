@@ -22,12 +22,15 @@ functions:
     parameters:
       - name: script
         type: varchar
+        description: The Lua script, a chunk whose return gives the result. NULL returns NULL.
       - name: context
         type: varchar
         optional: true
+        description: The value of the global context of the script. Without it, nil.
       - name: name
         type: varchar
         optional: true
+        description: Another name for the global of the context, e.g. ctx. Without it, context.
     returns: varchar
 
   - name: lua_json
@@ -38,12 +41,15 @@ functions:
     parameters:
       - name: script
         type: varchar
+        description: The Lua script, a chunk whose return gives the result. NULL returns NULL.
       - name: context
         type: json
         optional: true
+        description: The JSON whose decoded value is the global context of the script. Without it, nil.
       - name: name
         type: varchar
         optional: true
+        description: Another name for the global of the context, e.g. ctx. Without it, context.
     returns: json
 
   - name: lua_table
@@ -56,17 +62,25 @@ functions:
     parameters:
       - name: script
         type: varchar
+        description: The Lua script, which calls emit with a table for each row, e.g. emit { n = 1 }.
       - name: columns
         type: varchar
+        description: >
+          The columns of the result, names with types separated by commas, e.g. n bigint, name varchar. The types are
+          bool, smallint, integer, bigint, float, double, varchar and json.
       - name: context
         type: varchar
         optional: true
+        description: The value of the global context of the script. Without it, nil.
       - name: name
         type: varchar
         optional: true
+        description: Another name for the global of the context, e.g. ctx. Without it, context.
       - name: parts
         type: bigint
         optional: true
+        description: >
+          How many times the script runs in parallel, with the globals part, from 1, and parts. Without it, once.
 
   - name: lua_each
     kind: table
@@ -77,13 +91,20 @@ functions:
     parameters:
       - name: script
         type: varchar
+        description: >
+          The Lua script, which runs for each row of the input and calls emit with a table for each row of the result.
       - name: columns
         type: varchar
+        description: >
+          The columns of the result, names with types separated by commas, e.g. n bigint, name varchar. The types are
+          bool, smallint, integer, bigint, float, double, varchar and json.
       - name: input
         kind: table_input
+        description: The table whose rows the script gets, one at a time, with the columns as fields, e.g. context.id.
       - name: name
         type: varchar
         optional: true
+        description: Another name for the global of the row, e.g. r. Without it, context.
 
 examples:
   - title: Run a script
